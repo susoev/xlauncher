@@ -21,6 +21,7 @@ def _run_async(coro):
 def profile_view(p: profiles.Profile, duplicate: bool = False) -> dict:
     d = p.public()
     d["proxy_masked"] = _mask(d.get("proxy", ""))
+    d["direct"] = bool(d.get("direct"))
     d.pop("proxy", None)
     d["state"] = runstate.read(p.id)
     d["last_ip"] = iphistory.last(p.dir)
@@ -63,13 +64,14 @@ def check_proxy(proxy_str: str) -> dict:
 def create_profile(body: dict) -> dict:
     country = body.get("country")
     check = None
-    if body.get("proxy") and not country:
-        check = check_proxy(body["proxy"])
+    direct = bool(body.get("direct"))
+    if (body.get("proxy") or direct) and not country:
+        check = check_proxy("" if direct else body["proxy"])
         if check.get("ok"):
             country = check["geo"].get("country")
     fp, unique = uniqueness.pick(fingerprint.generate(country, body.get("locale")))
     p = profiles.create(body.get("name") or "Профиль", group=body.get("group", ""), proxy=body.get("proxy", ""),
-                        start_urls=body.get("start_urls") or [], notes=body.get("notes", ""), fp=fp)
+                        direct=direct, start_urls=body.get("start_urls") or [], notes=body.get("notes", ""), fp=fp)
     if check and check.get("ok"):
         iphistory.record(p.dir, check["ip"], check["geo"], "create")
     return {"profile": profile_view(p), "check": check, "uniqueness": unique}

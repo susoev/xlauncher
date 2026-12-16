@@ -128,22 +128,28 @@ async def run(pid: str, confirm_country: bool, agent: bool = False) -> int:
         raise Stop(EXIT_ERROR, "error", f"профиль открывался в движке {last}, а сейчас установлен {version}; "
                                          f"запуск в более старой версии может испортить профиль")
 
-    try:
-        up = parse_proxy(p.data.get("proxy") or "")
-    except ValueError as e:
-        raise Stop(EXIT_PROXY, "error", f"строка прокси: {e}") from e
-    if up is None:
-        raise Stop(EXIT_PROXY, "error", "у профиля не задан прокси — без него браузер покажет реальный IP")
+    direct = bool(p.data.get("direct"))
+    if direct:
+        up = None  # прямое подключение: форвардер всё равно стоит между браузером и сетью (UDP/WebRTC закрыты)
+    else:
+        try:
+            up = parse_proxy(p.data.get("proxy") or "")
+        except ValueError as e:
+            raise Stop(EXIT_PROXY, "error", f"строка прокси: {e}") from e
+        if up is None:
+            raise Stop(EXIT_PROXY, "error", "у профиля не задан прокси — без него браузер покажет реальный IP. "
+                                            "Задай прокси или включи «Без прокси» в настройках профиля")
 
     fwd = Forwarder(up)
     await fwd.start()
     try:
         # ---- проверка прокси
-        state(status="checking", proxy=up.masked())
+        state(status="checking", proxy=up.masked() if up else "напрямую", direct=direct)
         try:
             ip = await external_ip(fwd)
         except ProxyError as e:
-            raise Stop(EXIT_PROXY, "error", f"прокси не работает: {e}") from e
+            raise Stop(EXIT_PROXY, "error", f"нет подключения к интернету: {e}" if direct
+                       else f"прокси не работает: {e}") from e
         geo = await asyncio.to_thread(lookup, ip, fwd.port)
         prev = iphistory.last(p.dir)
         if (prev and prev.get("country") and geo.get("country") and prev["country"] != geo["country"]
@@ -178,7 +184,7 @@ async def run(pid: str, confirm_country: bool, agent: bool = False) -> int:
         proc = subprocess.Popen([str(exe), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=flags)
         profiles.touch_machine(p, version)
-        profiles.append_launch_log(p, f"{'запуск агентом' if agent else 'запуск'}\t{ip}\t{geo.get('country')}\t"
+        profiles.append_launch_log(p, f"{'запуск агентом' if agent else 'запуск'}{' напрямую' if direct else ''}\t{ip}\t{geo.get('country')}\t"
                                       f"{geo.get('city')}\tключ:{key_state}\tдвижок:{version}")
         state(status="running", chrome_pid=proc.pid, ip=ip, geo=geo, timezone=tz, key_state=key_state,
               engine_version=version, forwarder_port=fwd.port, last_ip_check=time.time(), cdp_port=cdp_port,
@@ -280,7 +286,8 @@ async def monitor_ip(p, pid: str, fwd: Forwarder, lookup, state) -> None:
     try:
         ip = await external_ip(fwd)
     except ProxyError as e:
-        state(warning=f"прокси перестал отвечать: {e}", last_ip_check=time.time())
+        what = "нет подключения к интернету" if fwd.upstream is None else "прокси перестал отвечать"
+        state(warning=f"{what}: {e}", last_ip_check=time.time())
         return
     st = runstate.read_raw(pid) or {}
     if ip == st.get("ip"):

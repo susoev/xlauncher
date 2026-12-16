@@ -19,7 +19,7 @@ from .. import paths
 from . import fingerprint
 
 SCHEMA = 1
-EDITABLE = {"name", "group", "notes", "tags", "proxy", "start_urls", "agent_access"}
+EDITABLE = {"name", "group", "notes", "tags", "proxy", "direct", "start_urls", "agent_access"}
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 # Что удаляется из копии при «новой личности»: всё, что связывает с исходным профилем.
@@ -150,7 +150,7 @@ def _unique_dir(name: str) -> Path:
     return d
 
 
-def create(name: str, *, group: str = "", proxy: str = "", start_urls: list[str] | None = None,
+def create(name: str, *, group: str = "", proxy: str = "", direct: bool = False, start_urls: list[str] | None = None,
            notes: str = "", country: str | None = None, locale: str | None = None,
            fp: dict | None = None) -> Profile:
     d = _unique_dir(name)
@@ -164,6 +164,7 @@ def create(name: str, *, group: str = "", proxy: str = "", start_urls: list[str]
         "tags": [],
         "created": datetime.now().astimezone().isoformat(timespec="seconds"),
         "proxy": proxy.strip(),
+        "direct": bool(direct),  # без прокси: прямое подключение с IP этого компьютера (включается только явно)
         "fingerprint": fp or fingerprint.generate(country, locale),
         "start_urls": [u.strip() for u in (start_urls or []) if u.strip()],
         "engine": {},
@@ -181,6 +182,8 @@ def update(pid: str, fields: dict) -> Profile:
             raise ValueError(f"поле {k} нельзя менять")
         if k == "start_urls":
             v = [u.strip() for u in v if u.strip()]
+        if k == "direct":
+            v = bool(v)
         p.data[k] = v
     p.save()
     return p

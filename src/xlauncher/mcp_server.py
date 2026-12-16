@@ -176,7 +176,7 @@ def profile_status(profile: str) -> str:
     p = _resolve(profile)
     p = api("GET", f"/api/profiles/{p['id']}")
     st = p.get("state") or {}
-    lines = [_status_line(p), f"прокси: {p.get('proxy_masked') or 'не задан'}"]
+    lines = [_status_line(p), f"прокси: {'нет, напрямую (IP этого компьютера)' if p.get('direct') else p.get('proxy_masked') or 'не задан'}"]
     for k in ("error", "warning"):
         if st.get(k):
             lines.append(f"{k}: {st[k]}")

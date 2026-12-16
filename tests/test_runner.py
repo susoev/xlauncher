@@ -126,6 +126,38 @@ def test_no_proxy_refused(fake_chrome, fake_net):
     t, box = _run_in_thread(p.id)
     t.join(10)
     assert box["stop"].code == runner.EXIT_PROXY and "не задан" in box["stop"].error
+    assert "Без прокси" in box["stop"].error
+
+
+def test_direct_profile_launches_without_proxy(fake_chrome, fake_net):
+    p = profiles.create("Direct", direct=True)
+    t, box = _run_in_thread(p.id)
+    assert _wait(lambda: (runstate.read_raw(p.id) or {}).get("status") == "running"), runstate.read_raw(p.id)
+    assert _wait(fake_chrome.exists)
+    st = runstate.read_raw(p.id)
+    assert st["proxy"] == "напрямую" and st["direct"] is True
+    # браузер всё равно идёт через локальный форвардер, который подключается к сайтам сам
+    assert f"--proxy-server=http://127.0.0.1:{st['forwarder_port']}" in json.loads(fake_chrome.read_text())
+    runstate.request_stop(p.id)
+    t.join(25)
+    assert box.get("code") == runner.EXIT_OK
+    assert [r["ip"] for r in iphistory.read(p.dir)] == ["203.0.113.5"]
+    assert "запуск напрямую" in (p.dir / "launch.log").read_text()
+
+
+def test_direct_without_internet_message(fake_chrome, fake_net):
+    fake_net["fail"] = "сайт не отвечает"
+    p = profiles.create("DirectOff", direct=True)
+    t, box = _run_in_thread(p.id)
+    t.join(10)
+    assert box["stop"].code == runner.EXIT_PROXY and "нет подключения к интернету" in box["stop"].error
+    assert not fake_chrome.exists()
+
+
+def test_direct_flag_editable(xl_root):
+    p = profiles.create("Edit")
+    assert profiles.update(p.id, {"direct": 1}).data["direct"] is True
+    assert profiles.update(p.id, {"direct": False}).data["direct"] is False
 
 
 def test_engine_downgrade_refused(fake_chrome, fake_net):

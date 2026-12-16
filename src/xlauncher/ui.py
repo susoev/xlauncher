@@ -181,6 +181,8 @@ textarea#mv_key { min-height:64px; font:13px Consolas, "Cascadia Mono", monospac
   <label for="f_name">Имя</label><input id="f_name" placeholder="Например: Анатолий — Instagram" required>
   <label for="f_group">Клиент</label><input id="f_group" list="groups" placeholder="Группа в списке"><datalist id="groups"></datalist>
   <label for="f_proxy">Прокси</label>
+  <label class="check"><input type="checkbox" id="f_direct" onchange="directChanged()"> Без прокси — подключаться напрямую, с IP этого компьютера</label>
+  <div class="hint" id="f_direct_hint" hidden>Сайты увидят твой реальный IP. Все профили без прокси на этом компьютере для них выглядят связанными — не подходит для клиентских аккаунтов.</div>
   <div class="inline"><input id="f_proxy" placeholder="socks5://user:pass@host:port" autocomplete="off" spellcheck="false">
     <button type="button" onclick="checkProxy()">Проверить</button></div>
   <div class="hint">Также подходят форматы host:port:user:pass и http://user:pass@host:port</div>
@@ -276,7 +278,7 @@ function view(p) {
   if (s === 'error') return {cls:'alarm', text:'не запустился', alarm:true};
   if (s === 'crashed') return {cls:'alarm', text:'аварийно завершился', alarm:true};
   if (p.duplicate) return {cls:'alarm', text:'есть копия с тем же id', alarm:true};
-  if (!p.proxy_masked) return {cls:'alarm', text:'не задан прокси', alarm:true};
+  if (!p.proxy_masked && !p.direct) return {cls:'alarm', text:'не задан прокси', alarm:true};
   return {cls:'', text:'не запущен'};
 }
 const since = ts => { if (!ts) return ''; const m = Math.round((Date.now() / 1000 - ts) / 60);
@@ -288,7 +290,7 @@ function matches(p) {
   if (filter === 'alarm' && !view(p).alarm) return false;
   if (!query) return true;
   const ip = (p.state && p.state.ip) || (p.last_ip && p.last_ip.ip) || '';
-  return [p.name, p.group, ip, p.proxy_masked, p.notes].join(' ').toLowerCase().includes(query);
+  return [p.name, p.group, ip, p.direct ? 'напрямую без прокси' : p.proxy_masked, p.notes].join(' ').toLowerCase().includes(query);
 }
 // «26.11.26 13:41 [11] » — последний запуск и сколько всего было запусков
 function launchStat(p) {
@@ -317,11 +319,12 @@ function renderList() {
       const sub = v.alarm ? `<span class="alarmtxt">${esc(v.text)}</span>`
                 : v.active ? `<span class="${v.cls === 'run' ? 'runtxt' : 'waittxt'}">${esc(v.text)}</span> <span class="num">${esc(ip || '')}</span>`
                 : ip ? `${launchStat(p)}<span class="num">${esc(ip)}</span> ${esc(cc || '')}` : '<span class="faint">ещё не запускался</span>';
+      const directTag = p.direct ? ' <span class="small" style="color:var(--caution)" title="Без прокси, IP этого компьютера">напрямую</span>' : '';
       const btn = v.active
         ? `<button class="go stop ghost" title="Остановить" onclick="event.stopPropagation(); act('${p.id}','stop')"><svg viewBox="0 0 14 14"><rect x="2" y="2" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>`
         : `<button class="go ghost" title="Запустить" ${p.duplicate ? 'disabled' : ''} onclick="event.stopPropagation(); act('${p.id}','start')"><svg viewBox="0 0 14 14"><path d="M3.5 2l8.5 5-8.5 5z" fill="currentColor"/></svg></button>`;
       html += `<div class="row st-${v.cls || 'none'} ${p.id === selected ? 'sel' : ''}" data-id="${p.id}" onclick="select('${p.id}')">
-        ${glyph(p.fingerprint.seed)}<div style="min-width:0"><div class="name">${esc(p.name)}</div><div class="sub">${sub}</div></div>${btn}</div>`;
+        ${glyph(p.fingerprint.seed)}<div style="min-width:0"><div class="name">${esc(p.name)}</div><div class="sub">${sub}${directTag}</div></div>${btn}</div>`;
     }
   }
   setHTML($('rows'), html);
@@ -368,8 +371,8 @@ function renderDetail() {
     <div class="tools">
       <button onclick="openForm('${p.id}')" ${v.active ? 'disabled title="Сначала останови профиль"' : ''}>Изменить</button>
       <button onclick="cloneP('${p.id}')" ${p.duplicate ? 'disabled' : ''}>Клонировать</button>
-      <button onclick="startWarmup('${p.id}')" ${p.duplicate || !p.proxy_masked || ((st.warmup || {}).status === 'running' && st.status === 'running') ? 'disabled' : ''}>Прогреть</button>
-      <button onclick="startDayRoutine('${p.id}')" title="3–4 сайта через поиск Яндекса, листание, профиль закроется сам" ${p.duplicate || !p.proxy_masked || ((st.warmup || {}).status === 'running' && st.status === 'running') ? 'disabled' : ''}>Дневной обход</button>
+      <button onclick="startWarmup('${p.id}')" ${p.duplicate || (!p.proxy_masked && !p.direct) || ((st.warmup || {}).status === 'running' && st.status === 'running') ? 'disabled' : ''}>Прогреть</button>
+      <button onclick="startDayRoutine('${p.id}')" title="3–4 сайта через поиск Яндекса, листание, профиль закроется сам" ${p.duplicate || (!p.proxy_masked && !p.direct) || ((st.warmup || {}).status === 'running' && st.status === 'running') ? 'disabled' : ''}>Дневной обход</button>
       <button onclick="api('POST','/api/profiles/${p.id}/open-folder').catch(e => toast(e.message))">Открыть папку</button>
       <span class="spacer"></span>
       <button class="danger" onclick="delP('${p.id}')" ${v.active ? 'disabled title="Сначала останови профиль"' : ''}>Удалить</button>
@@ -378,7 +381,8 @@ function renderDetail() {
     ${p.notes ? `<section><h2>Заметки</h2><div class="notes">${esc(p.notes)}</div></section>` : ''}
     ${(p.start_urls || []).length ? `<section><h2>Открывать при запуске</h2><div class="small">${p.start_urls.map(esc).join('<br>')}</div></section>` : ''}
     <section><h2>Сеть</h2><dl class="kv">
-      <dt>Прокси</dt><dd class="num">${p.proxy_masked ? esc(p.proxy_masked) : '<span class="bad">не задан, профиль не запустится</span>'}</dd>
+      <dt>Прокси</dt><dd class="num">${p.direct ? `<span style="color:var(--caution)">нет, напрямую — IP этого компьютера</span>${directNeighbors(p)}`
+        : p.proxy_masked ? esc(p.proxy_masked) : '<span class="bad">не задан, профиль не запустится</span>'}</dd>
       <dt>Внешний IP</dt><dd class="num">${ip ? esc(ip) : '<span class="faint">появится после запуска</span>'}</dd>
       <dt>Где</dt><dd>${esc([geo.country, geo.city].filter(Boolean).join(', ')) || '—'}${geo.asn ? `<div class="small muted">${esc(geo.asn)}</div>` : ''}</dd>
       ${st.status === 'running' ? `<dt>Часовой пояс</dt><dd>${esc(st.timezone || '—')}</dd><dt>IP проверен</dt><dd>${since(st.last_ip_check)} назад</dd>` : ''}
@@ -825,32 +829,46 @@ async function delP(id) {
   try { await api('DELETE', `/api/profiles/${id}`); toast('Профиль перенесён в backups', 'ok'); selected = null; } catch (e) { toast(e.message); }
   load();
 }
+// Другие профили, которые выходили в сеть с того же IP, что и этот профиль без прокси
+function directNeighbors(p) {
+  const ipOf = x => (x.state && x.state.status === 'running' && x.state.ip) || (x.last_ip && x.last_ip.ip);
+  const ip = ipOf(p); if (!ip) return '';
+  const same = profiles.filter(x => x.id !== p.id && ipOf(x) === ip).map(x => x.name);
+  return same.length ? `<div class="small" style="color:var(--caution)">тот же IP у профилей: ${esc(same.join(', '))} — для сайтов они связаны</div>` : '';
+}
+function directChanged() {
+  const on = $('f_direct').checked;
+  $('f_proxy').disabled = on; $('f_direct_hint').hidden = !on; $('checkResult').textContent = '';
+}
 async function openForm(id) {
   editing = id || null;
   $('formTitle').textContent = id ? 'Изменить профиль' : 'Новый профиль';
   $('f_save').textContent = id ? 'Сохранить' : 'Создать профиль';
   $('checkResult').textContent = '';
   for (const f of ['name', 'group', 'proxy', 'urls', 'notes']) $('f_' + f).value = '';
+  $('f_direct').checked = false;
   if (id) {
     const p = await api('GET', `/api/profiles/${id}?with_proxy=true`);
     $('f_name').value = p.name; $('f_group').value = p.group || ''; $('f_proxy').value = p.proxy || '';
+    $('f_direct').checked = !!p.direct;
     $('f_urls').value = (p.start_urls || []).join('\n'); $('f_notes').value = p.notes || '';
   } else {
     const cur = profiles.find(x => x.id === selected); if (cur && cur.group) $('f_group').value = cur.group;
   }
+  directChanged();
   $('form').showModal(); $('f_name').focus();
 }
 async function checkProxy() {
   $('checkResult').innerHTML = '<span class="muted">Проверяю…</span>';
   try {
-    const r = await api('POST', '/api/proxy/check', {proxy: $('f_proxy').value});
+    const r = await api('POST', '/api/proxy/check', {proxy: $('f_direct').checked ? '' : $('f_proxy').value});
     $('checkResult').innerHTML = r.ok
       ? `<span class="ok">Работает: <span class="num">${esc(r.ip)}</span>, ${esc([r.geo.country, r.geo.city].filter(Boolean).join(', '))}, ${esc(r.geo.timezone)}, ${r.latency_s} с</span>`
       : `<span class="bad">${esc(r.error)}</span>`;
   } catch (e) { $('checkResult').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
 }
 async function saveForm() {
-  const body = {name:$('f_name').value.trim(), group:$('f_group').value.trim(), proxy:$('f_proxy').value.trim(),
+  const body = {name:$('f_name').value.trim(), group:$('f_group').value.trim(), proxy:$('f_proxy').value.trim(), direct:$('f_direct').checked,
     start_urls:$('f_urls').value.split('\n').map(s => s.trim()).filter(Boolean), notes:$('f_notes').value};
   if (!body.name) { toast('Укажи имя профиля'); $('f_name').focus(); return; }
   const btn = $('f_save'); btn.disabled = true;
