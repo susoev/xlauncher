@@ -428,7 +428,13 @@ browser_type(profile, element, text)
 browser_press_key(profile, key)
 browser_scroll(profile, ...)
 browser_wait(profile, ...)
+browser_upload(profile, files|urls, ref) загрузка файла в поле/диалог выбора файла
 ```
+
+Загрузка файлов: агент обычно на другой машине, поэтому файл передаётся в вызове (base64) или ссылкой, которую
+лаунчер скачивает сам. Файл сохраняется в `cache\<profile-id>\uploads\` (не переносится, чистится через сутки) и
+подставляется через `DOM.setFileInputFiles`. Если `ref` — кнопка, диалог выбора файла перехватывается
+(`Page.setInterceptFileChooserDialog`), кнопка нажимается настоящим кликом, окно не появляется.
 
 Реализация: раннер подключается к CDP своего браузера (Playwright `connect_over_cdp`) и выполняет команды. Сам порт отладки наружу не публикуется — он слушает только `127.0.0.1`, а агенты работают через MCP.
 

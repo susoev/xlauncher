@@ -171,6 +171,7 @@ class Session:
     def __init__(self, port: int, tab: str | None = None):
         self.port, self.tab = port, tab
         self._id = 0
+        self.events: list[dict] = []  # события CDP, пришедшие между ответами (нужны только upload)
         self.ws = None
         self.target: dict = {}
 
@@ -194,6 +195,27 @@ class Session:
                 if "error" in msg:
                     raise BrowserError(f"{method}: {msg['error'].get('message')}")
                 return msg.get("result", {})
+            if "method" in msg and len(self.events) < 200:
+                self.events.append(msg)
+
+    async def wait_event(self, method: str, timeout: float = 5) -> dict | None:
+        """Ждёт событие CDP (параметры события) или None по таймауту."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            for i, ev in enumerate(self.events):
+                if ev["method"] == method:
+                    del self.events[i]
+                    return ev.get("params", {})
+            left = deadline - loop.time()
+            if left <= 0:
+                return None
+            try:
+                msg = json.loads(await asyncio.wait_for(self.ws.recv(), left))
+            except asyncio.TimeoutError:
+                return None
+            if "method" in msg:
+                self.events.append(msg)
 
     async def world(self) -> int:
         tree = await self.send("Page.getFrameTree")
@@ -493,3 +515,83 @@ async def wait_for(port: int, text: str | None = None, seconds: float = 2, tab: 
                 return {"found": True}
             await asyncio.sleep(0.5)
     return {"found": False}
+
+
+# ---------------------------------------------------------------- загрузка файлов
+
+FILE_INPUTS_JS = r"""(() => [...document.querySelectorAll('input[type=file]')])()"""
+
+FILE_INPUT_FN = r"""function () {
+  const el = this;
+  if (!(el.tagName === 'INPUT' && el.type === 'file')) return null;
+  const lab = el.labels && el.labels[0] ? el.labels[0].innerText.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  const box = el.closest('form, section, [class*=upload], [class*=avatar], [class*=cover], div');
+  const near = box ? box.innerText.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  return {accept: el.accept || '', multiple: el.multiple, name: el.name || '', label: lab || near,
+          files: el.files ? el.files.length : 0};
+}"""
+
+
+async def upload(port: int, paths: list[str], ref: str | None = None, tab: str | None = None,
+                 timeout: float = 8) -> dict:
+    """Кладёт файлы (пути на этом компьютере) в поле выбора файла страницы.
+
+    ref — поле input[type=file] или кнопка, открывающая диалог выбора файла: тогда диалог
+    перехватывается (окно не появляется), кнопка нажимается настоящим кликом, файлы подставляются
+    в поле, которое страница открыла. Без ref — единственное поле файла на странице (в т. ч. скрытое).
+    Страница получает обычные события input/change, как при выборе файла человеком.
+    """
+    if not paths:
+        raise BrowserError("нет файлов для загрузки")
+    async with Session(port, tab) as s:
+        target = None
+        if ref:
+            oid = await s.resolve(ref)
+            info = await s.call_on(oid, FILE_INPUT_FN)
+            if info is not None:
+                target = {"objectId": oid}
+        else:
+            oids = await s.find(FILE_INPUTS_JS)
+            if not oids:
+                raise BrowserError("на странице нет поля выбора файла — укажи ref кнопки, которая открывает "
+                                   "выбор файла (например «Загрузить»)")
+            if len(oids) > 1:
+                lines = []
+                for o in oids[:10]:
+                    node = await s.send("DOM.describeNode", {"objectId": o})
+                    i = await s.call_on(o, FILE_INPUT_FN)
+                    lines.append(f"e{node['node']['backendNodeId']} (accept={i['accept'] or '*'}; «{i['label']}»)")
+                raise BrowserError(f"на странице {len(oids)} полей выбора файла — укажи ref: " + ", ".join(lines))
+            oid = oids[0]
+            info = await s.call_on(oid, FILE_INPUT_FN)
+            target = {"objectId": oid}
+        via = "поле"
+        if target is None:
+            # Кнопка/ссылка: перехватываем диалог выбора файла и кликаем по ней.
+            await s.send("Page.enable")
+            await s.send("Page.setInterceptFileChooserDialog", {"enabled": True})
+            try:
+                if not await s.click_object(oid):
+                    raise BrowserError(f"элемент {ref} невидим")
+                ev = await s.wait_event("Page.fileChooserOpened", timeout)
+                if ev is None:
+                    raise BrowserError(f"клик по {ref} не открыл выбор файла — найди кнопку загрузки "
+                                       "или поле файла (browser_find)")
+                if ev.get("mode") == "selectSingle" and len(paths) > 1:
+                    raise BrowserError("поле принимает только один файл")
+                target = {"backendNodeId": ev["backendNodeId"]}
+                via = "диалог"
+            finally:
+                try:
+                    await s.send("Page.setInterceptFileChooserDialog", {"enabled": False})
+                except BrowserError:
+                    pass
+            obj = await s.send("DOM.resolveNode", {"backendNodeId": target["backendNodeId"],
+                                                   "executionContextId": await s.world()})
+            info = await s.call_on(obj["object"]["objectId"], FILE_INPUT_FN) or {}
+        elif len(paths) > 1 and not info.get("multiple"):
+            raise BrowserError("поле принимает только один файл")
+        await s.send("DOM.setFileInputFiles", {"files": list(paths), **target})
+        await asyncio.sleep(0.8)
+        return {"via": via, "accept": info.get("accept", ""), "files": len(paths),
+                "url": await s.eval("location.href")}

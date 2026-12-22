@@ -25,6 +25,15 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Форма</ti
 </body></html>"""
 
 
+UPLOAD_PAGE = """<!doctype html><meta charset="utf-8"><title>Аватар</title>
+<input type="file" id="hidden" accept="image/*" style="display:none">
+<button id="pick" onclick="document.getElementById('hidden').click()">Загрузить аватар</button>
+<div id="out"></div>
+<script>document.getElementById('hidden').addEventListener('change', e => {
+  const f = e.target.files[0]; f.text().then(t => { document.getElementById('out').textContent = 'Файл ' + f.name + ': ' + t; }); });
+</script>"""
+
+
 def _port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -37,6 +46,7 @@ def chrome(tmp_path_factory):
     (site / "index.html").write_text(PAGE, encoding="utf-8")
     (site / "gap.html").write_text('<meta charset="utf-8"><div style="width:600px"><a href="two.html"><span>https://site</span>'
                                    '<br><br><br><br><h3 style="display:inline">Заголовок</h3></a></div>', encoding="utf-8")
+    (site / "upload.html").write_text(UPLOAD_PAGE, encoding="utf-8")
     (site / "two.html").write_text('<meta charset="utf-8"><title>Два</title><p>Вторая страница', encoding="utf-8")
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(site))
     handler.log_message = lambda *a: None
@@ -116,5 +126,33 @@ def test_compact_snapshot_find_and_click_text(chrome):
             await b.click_text(chrome, "такого текста нет")
         r = await b.click_text(chrome, "Дальше")
         assert r["url"].endswith("/two.html")
+
+    asyncio.run(go())
+
+
+def test_upload_via_button_and_hidden_input(chrome, tmp_path):
+    """Аватар: скрытое поле файла, диалог открывает кнопка. Диалог перехватывается, сайт видит change."""
+    f = tmp_path / "аватар.png"
+    f.write_text("PNGDATA", encoding="utf-8")
+
+    async def go():
+        base = b.tabs(chrome)[0]["url"].rsplit("/", 1)[0]
+        await b.navigate(chrome, base + "/upload.html")
+        btn = (await b.find(chrome, "Загрузить аватар"))[0]["ref"]
+        r = await b.upload(chrome, [str(f)], ref=btn)
+        assert r["via"] == "диалог" and r["accept"] == "image/*"
+        assert (await b.wait_for(chrome, "Файл аватар.png: PNGDATA", 5))["found"]
+
+        await b.navigate(chrome, base + "/upload.html")  # без ref — единственное поле (скрытое)
+        r = await b.upload(chrome, [str(f)])
+        assert r["via"] == "поле"
+        assert (await b.wait_for(chrome, "Файл аватар.png: PNGDATA", 5))["found"]
+
+        await b.navigate(chrome, base + "/two.html")
+        with pytest.raises(b.BrowserError, match="нет поля выбора файла"):
+            await b.upload(chrome, [str(f)])
+        await b.navigate(chrome, base + "/index.html")
+        with pytest.raises(b.BrowserError, match="не открыл выбор файла"):
+            await b.upload(chrome, [str(f)], ref=(await b.find(chrome, "Войти"))[0]["ref"], timeout=1.5)
 
     asyncio.run(go())

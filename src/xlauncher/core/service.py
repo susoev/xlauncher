@@ -6,8 +6,11 @@ import asyncio
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from .. import settings
@@ -186,7 +189,76 @@ def open_folder(path: Path) -> dict:
 # ---------------------------------------------------------------- браузер для агентов
 
 BROWSER_ACTIONS = {"tabs", "new_tab", "activate_tab", "close_tab", "navigate", "snapshot", "click", "type", "press_key",
-                   "scroll", "screenshot", "wait", "find", "click_text"}
+                   "scroll", "screenshot", "wait", "find", "click_text", "upload"}
+
+UPLOAD_MAX_BYTES = 30 * 1024 * 1024  # на все файлы одного вызова
+UPLOAD_KEEP_HOURS = 24
+
+
+def _upload_name(name: str, default: str) -> str:
+    """Имя файла без пути и запрещённых в Windows символов — его увидит сайт."""
+    name = re.split(r"[\\/]", name or "")[-1]
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
+    return name[:120] or default
+
+
+def _upload_fetch(url: str) -> tuple[str, bytes]:
+    if not re.match(r"^https?://", url or ""):
+        raise ValueError(f"нужна ссылка http(s): {url}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": "XLauncher"})
+    with opener.open(req, timeout=60) as r:
+        data = r.read(UPLOAD_MAX_BYTES + 1)
+    name = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
+    return name, data
+
+
+def prepare_upload(pid: str, files: list | None, urls: list | None) -> list[Path]:
+    """Сохраняет присланные файлы во временную папку профиля (кэш, не переносится) → пути для браузера.
+
+    Файл нужен на диске, пока сайт его не прочитает, поэтому папка живёт сутки и чистится при следующих загрузках.
+    """
+    import base64
+    import secrets
+    import shutil
+    import time
+
+    items: list[tuple[str, bytes]] = []
+    for i, f in enumerate(files or []):
+        if not isinstance(f, dict) or not f.get("data_base64"):
+            raise ValueError("files: нужен список {name, data_base64}")
+        try:
+            data = base64.b64decode(f["data_base64"], validate=True)
+        except ValueError as e:
+            raise ValueError(f"files[{i}]: не base64") from e
+        items.append((f.get("name") or "", data))
+    for u in urls or []:
+        try:
+            items.append(_upload_fetch(u))
+        except OSError as e:
+            raise ValueError(f"не удалось скачать {u}: {e}") from e
+    if not items:
+        raise ValueError("нет файлов: передай files или urls")
+    if sum(len(d) for _, d in items) > UPLOAD_MAX_BYTES:
+        raise ValueError(f"файлы больше {UPLOAD_MAX_BYTES // 1024 // 1024} МБ")
+    base = profiles.cache_dir(pid) / "uploads"
+    if base.is_dir():
+        for old in base.iterdir():
+            try:
+                if time.time() - old.stat().st_mtime > UPLOAD_KEEP_HOURS * 3600:
+                    shutil.rmtree(old, ignore_errors=True)
+            except OSError:
+                pass
+    out = []
+    for i, (name, data) in enumerate(items):
+        if not data:
+            raise ValueError(f"файл {name or i + 1} пустой")
+        d = base / secrets.token_hex(6)  # своя папка на файл: имена не конфликтуют, сайт видит исходное имя
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / _upload_name(name, f"file{i + 1}")
+        path.write_bytes(data)
+        out.append(path)
+    return out
 
 
 def browser_action(pid: str, action: str, args: dict) -> dict:
@@ -235,6 +307,12 @@ def browser_action(pid: str, action: str, args: dict) -> dict:
             res = _run_async(browser.press_key(port, args["key"], tab))
         elif action == "scroll":
             res = _run_async(browser.scroll(port, int(args.get("dy") or 600), tab))
+        elif action == "upload":
+            saved = prepare_upload(pid, args.get("files"), args.get("urls"))
+            res = _run_async(browser.upload(port, [str(x) for x in saved], args.get("ref"), tab))
+            res["names"] = [x.name for x in saved]
+            res["sizes"] = [x.stat().st_size for x in saved]
+            args = {"ref": args.get("ref"), "files": res["names"]}
         elif action == "screenshot":
             res = {"jpeg_base64": base64.b64encode(_run_async(browser.screenshot(port, tab))).decode()}
         else:
