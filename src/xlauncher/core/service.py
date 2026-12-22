@@ -209,7 +209,11 @@ def _upload_fetch(url: str) -> tuple[str, bytes]:
     req = urllib.request.Request(url, headers={"User-Agent": "XLauncher"})
     with opener.open(req, timeout=60) as r:
         data = r.read(UPLOAD_MAX_BYTES + 1)
-    name = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
+        header_name = r.headers.get_filename() or ""
+    # Имя: Content-Disposition → ?filename= → последний сегмент пути (у файлохранилищ путь — токен без расширения).
+    parsed = urllib.parse.urlparse(url)
+    query_name = (urllib.parse.parse_qs(parsed.query).get("filename") or [""])[0]
+    name = header_name or query_name or urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1])
     return name, data
 
 
