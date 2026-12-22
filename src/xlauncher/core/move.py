@@ -62,7 +62,7 @@ EXCLUDE_NAMES = {
 EXCLUDE_GLOBS = ("optimization_guide_*", "BrowserMetrics*", "*.tmp", "Singleton*")
 EXCLUDE_PATHS = (("Service Worker", "CacheStorage"), ("Service Worker", "ScriptCache"))
 # Настройки, которые у каждой машины свои.
-LOCAL_SETTINGS = ("remote", "move")
+LOCAL_SETTINGS = ("remote", "move", "autostart_auto")
 
 Progress = Callable[..., None]
 

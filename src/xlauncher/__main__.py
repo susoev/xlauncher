@@ -295,6 +295,15 @@ def main() -> int:
 
         threading.Thread(target=winshell.safe, args=(winshell.ensure_shortcuts,), name="shortcuts",
                          daemon=True).start()
+
+        def autostart() -> None:
+            from .core import service
+
+            r = service.autostart_ensure()
+            if r in ("enabled", "fixed"):
+                log.info("автозапуск с Windows: %s", "включён" if r == "enabled" else "путь исправлен")
+
+        threading.Thread(target=winshell.safe, args=(autostart,), name="autostart", daemon=True).start()
     try:
         import webview
 

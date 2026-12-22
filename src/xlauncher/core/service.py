@@ -294,33 +294,68 @@ def warmup_sites() -> list[dict]:
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
-def autostart_get() -> bool:
-    if sys.platform != "win32":
-        return False
+def _run_value() -> str | None:
+    """Строка автозапуска XLauncher в HKCU\\...\\Run или None."""
     import winreg
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, "XLauncher")
-            return True
+            return str(winreg.QueryValueEx(k, "XLauncher")[0])
     except OSError:
-        return False
+        return None
 
 
-def autostart_set(on: bool) -> bool:
-    if sys.platform != "win32":
-        raise ValueError("автозапуск настраивается только на Windows")
-    import winreg
-
+def _run_command() -> str:
     from .. import paths
 
-    exe = paths.root() / "xlauncher.exe"
+    return f'"{paths.root() / "xlauncher.exe"}" --minimized'
+
+
+def _run_write(value: str | None) -> None:
+    import winreg
+
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_WRITE) as k:
-        if on:
-            winreg.SetValueEx(k, "XLauncher", 0, winreg.REG_SZ, f'"{exe}" --minimized')
+        if value is not None:
+            winreg.SetValueEx(k, "XLauncher", 0, winreg.REG_SZ, value)
         else:
             try:
                 winreg.DeleteValue(k, "XLauncher")
             except FileNotFoundError:
                 pass
+
+
+def autostart_get() -> bool:
+    if sys.platform != "win32":
+        return False
+    return _run_value() is not None
+
+
+def autostart_set(on: bool) -> bool:
+    if sys.platform != "win32":
+        raise ValueError("автозапуск настраивается только на Windows")
+    _run_write(_run_command() if on else None)
+    settings.save({"autostart_auto": True})  # выбор сделан — autostart_ensure его больше не меняет
     return autostart_get()
+
+
+def autostart_ensure() -> str:
+    """При старте: один раз включить автозапуск на этой машине, дальше только чинить путь.
+
+    Владелец выключил галочку — не включаем снова (флаг autostart_auto в settings.json,
+    локальный: при переезде не переносится, на новой машине автозапуск включится сам)."""
+    if sys.platform != "win32":
+        return "skip"
+    from .. import paths
+
+    if not (paths.root() / "xlauncher.exe").exists():
+        return "skip"  # запуск из исходников
+    cmd, cur = _run_command(), _run_value()
+    if not settings.load().get("autostart_auto"):
+        if cur != cmd:
+            _run_write(cmd)
+        settings.save({"autostart_auto": True})
+        return "enabled"
+    if cur is not None and cur != cmd:
+        _run_write(cmd)  # папку лаунчера перенесли — строка вела в старое место
+        return "fixed"
+    return "ok"
