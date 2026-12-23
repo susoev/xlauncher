@@ -390,11 +390,23 @@ def browser_click_text(profile: str, text: str, nth: int = 0, exact: bool = Fals
 
 
 @tool
-def browser_click(profile: str, ref: str, tab: str | None = None) -> str:
-    """Клик мышью по элементу (ref из последнего снимка, например e123)."""
-    r = _b(profile, "click", ref=ref, tab=tab)
-    scale = f" (масштаб экрана {r['scale']})" if r.get("scale") and r["scale"] != 1 else ""
-    return f"Нажато {ref}. Адрес: {r['url']}{scale}"
+def browser_click(profile: str, ref: str | None = None, x: float | None = None, y: float | None = None,
+                  tab: str | None = None) -> str:
+    """Клик мышью по элементу (ref из последнего снимка, например e123).
+
+    Кнопки без подписи (иконка, аватар, стрелка календаря), которых нет в снимке: вместо ref — x, y,
+    точка на browser_screenshot (в пикселях скриншота).
+    """
+    if not ref and (x is None or y is None):
+        raise ValueError("укажи ref или точку x, y со скриншота")
+    if ref:
+        r = _b(profile, "click", ref=ref, tab=tab)
+        scale = f" (масштаб экрана {r['scale']})" if r.get("scale") and r["scale"] != 1 else ""
+        return f"Нажато {ref}. Адрес: {r['url']}{scale}"
+    r = _b(profile, "click", x=x, y=y, tab=tab)
+    hit = r.get("clicked") or {}
+    what = f" ({hit.get('tag')} «{hit.get('name', '')}»)" if hit else ""
+    return f"Нажата точка {x:g},{y:g}{what}. Адрес: {r['url']}"
 
 
 @tool
@@ -430,7 +442,8 @@ def browser_screenshot(profile: str, tab: str | None = None) -> Image:
 
 @tool
 def browser_upload(profile: str, files: list[dict] | None = None, urls: list[str] | None = None,
-                   ref: str | None = None, tab: str | None = None) -> str:
+                   ref: str | None = None, x: float | None = None, y: float | None = None,
+                   tab: str | None = None) -> str:
     """Загружает файлы в браузер профиля — как если бы человек выбрал их в окне выбора файла (аватар, обложка, картинка).
 
     Файлы доставляются на компьютер профиля: files — [{"name": "avatar.png", "data_base64": "…"}] (имя увидит сайт)
@@ -438,10 +451,11 @@ def browser_upload(profile: str, files: list[dict] | None = None, urls: list[str
     вручную — передавай ссылкой или через обёртку, которая кодирует файл с диска.
     ref — поле файла или кнопка, открывающая выбор файла («Загрузить», «Изменить обложку»): диалог перехватывается,
     окно не появляется, кнопка нажимается настоящим кликом. Без ref — единственное поле файла на странице
-    (в т. ч. скрытое). После загрузки сайт обычно показывает кадрирование/предпросмотр — проверь снимком и
-    нажми «Сохранить» сам.
+    (в т. ч. скрытое). Кнопка без подписи, которой нет в снимке (карандаш на аватаре): вместо ref — x, y,
+    точка на browser_screenshot. После загрузки сайт обычно показывает кадрирование/предпросмотр —
+    проверь снимком и нажми «Сохранить» сам.
     """
-    r = _b(profile, "upload", files=files, urls=urls, ref=ref, tab=tab)
+    r = _b(profile, "upload", files=files, urls=urls, ref=ref, x=x, y=y, tab=tab)
     names = ", ".join(f"{n} ({sz // 1024} КБ)" for n, sz in zip(r["names"], r["sizes"]))
     via = "через диалог выбора файла" if r["via"] == "диалог" else "в поле файла"
     acc = f", поле принимает {r['accept']}" if r.get("accept") else ""

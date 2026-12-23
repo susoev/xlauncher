@@ -303,7 +303,12 @@ def browser_action(pid: str, action: str, args: dict) -> dict:
         elif action == "click_text":
             res = _run_async(browser.click_text(port, args["text"], int(args.get("nth") or 0), bool(args.get("exact")), tab))
         elif action == "click":
-            res = _run_async(browser.click(port, args["ref"], tab))
+            if args.get("ref"):
+                res = _run_async(browser.click(port, args["ref"], tab))
+            elif args.get("x") is not None and args.get("y") is not None:
+                res = _run_async(browser.click_point(port, float(args["x"]), float(args["y"]), tab))
+            else:
+                raise ValueError("укажи ref элемента или точку x, y со скриншота")
         elif action == "type":
             res = _run_async(browser.type_text(port, args["ref"], args["text"], bool(args.get("submit")),
                                                args.get("clear", True), tab))
@@ -312,11 +317,14 @@ def browser_action(pid: str, action: str, args: dict) -> dict:
         elif action == "scroll":
             res = _run_async(browser.scroll(port, int(args.get("dy") or 600), tab))
         elif action == "upload":
+            point = None
+            if args.get("x") is not None and args.get("y") is not None and not args.get("ref"):
+                point = (float(args["x"]), float(args["y"]))
             saved = prepare_upload(pid, args.get("files"), args.get("urls"))
-            res = _run_async(browser.upload(port, [str(x) for x in saved], args.get("ref"), tab))
+            res = _run_async(browser.upload(port, [str(x) for x in saved], args.get("ref"), tab, point=point))
             res["names"] = [x.name for x in saved]
             res["sizes"] = [x.stat().st_size for x in saved]
-            args = {"ref": args.get("ref"), "files": res["names"]}
+            args = {"ref": args.get("ref"), "point": point, "files": res["names"]}
         elif action == "screenshot":
             res = {"jpeg_base64": base64.b64encode(_run_async(browser.screenshot(port, tab))).decode()}
         else:
