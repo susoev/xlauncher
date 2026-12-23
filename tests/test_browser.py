@@ -47,6 +47,7 @@ def chrome(tmp_path_factory):
     (site / "gap.html").write_text('<meta charset="utf-8"><div style="width:600px"><a href="two.html"><span>https://site</span>'
                                    '<br><br><br><br><h3 style="display:inline">Заголовок</h3></a></div>', encoding="utf-8")
     (site / "upload.html").write_text(UPLOAD_PAGE, encoding="utf-8")
+    (site / "icon.html").write_text(ICON_PAGE, encoding="utf-8")
     (site / "two.html").write_text('<meta charset="utf-8"><title>Два</title><p>Вторая страница', encoding="utf-8")
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(site))
     handler.log_message = lambda *a: None
@@ -154,5 +155,41 @@ def test_upload_via_button_and_hidden_input(chrome, tmp_path):
         await b.navigate(chrome, base + "/index.html")
         with pytest.raises(b.BrowserError, match="не открыл выбор файла"):
             await b.upload(chrome, [str(f)], ref=(await b.find(chrome, "Войти"))[0]["ref"], timeout=1.5)
+
+    asyncio.run(go())
+
+
+ICON_PAGE = """<!doctype html><meta charset="utf-8"><title>Иконка</title><style>body{margin:0}</style>
+<div id="ava" style="position:absolute;left:100px;top:100px;width:80px;height:80px;background:#9c6"></div>
+<div id="out"></div>
+<script>
+document.getElementById('ava').addEventListener('click', () => {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/png';
+  i.addEventListener('change', () => i.files[0].text().then(t => { out.textContent = 'Аватар ' + i.files[0].name + ': ' + t; }));
+  i.click();
+});
+</script>"""
+
+
+def test_click_and_upload_at_point(chrome, tmp_path):
+    """Кнопка без подписи (нет в снимке): клик и загрузка по точке со скриншота."""
+    f = tmp_path / "logo.png"
+    f.write_text("LOGO", encoding="utf-8")
+
+    async def go():
+        base = b.tabs(chrome)[0]["url"].rsplit("/", 1)[0]
+        await b.navigate(chrome, base + "/icon.html")
+        async with b.Session(chrome, None) as s:
+            dpr = await s.eval("devicePixelRatio") or 1
+        r = await b.click_point(chrome, 140 * dpr, 140 * dpr)  # точка на иконке — элемент под ней виден в ответе
+        assert r["clicked"]["tag"] == "div"
+        await b.navigate(chrome, base + "/icon.html")
+        r = await b.upload(chrome, [str(f)], point=(140 * dpr, 140 * dpr))
+        assert r["via"] == "диалог" and r["accept"] == "image/png"
+        assert (await b.wait_for(chrome, "Аватар logo.png: LOGO", 5))["found"]
+        with pytest.raises(b.BrowserError, match="не открыл выбор файла"):
+            await b.upload(chrome, [str(f)], point=(10 * dpr, 300 * dpr), timeout=1.5)
+        with pytest.raises(b.BrowserError, match="вне видимой части"):
+            await b.click_point(chrome, 100000, 10)
 
     asyncio.run(go())

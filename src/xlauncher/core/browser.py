@@ -449,6 +449,35 @@ async def navigate(port: int, url: str, tab: str | None = None, referrer: str | 
         return {"url": await s.eval("location.href"), "title": await s.eval("document.title")}
 
 
+POINT_JS = r"""(() => {
+  const el = document.elementFromPoint(%X%, %Y%);
+  if (!el) return null;
+  const name = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.alt || '')
+    .replace(/\s+/g, ' ').trim().slice(0, 60);
+  return {tag: el.tagName.toLowerCase(), name};
+})()"""
+
+
+async def _css_point(s: "Session", x: float, y: float) -> tuple[float, float]:
+    """Точка со скриншота (пиксели экрана) → координаты страницы (CSS-пиксели)."""
+    dpr = await s.eval("devicePixelRatio") or 1
+    return x / dpr, y / dpr
+
+
+async def click_point(port: int, x: float, y: float, tab: str | None = None) -> dict:
+    """Клик по точке со скриншота — для кнопок без подписи (иконки, аватар), которых нет в снимке."""
+    async with Session(port, tab) as s:
+        cx, cy = await _css_point(s, x, y)
+        vp = await s.eval("[innerWidth, innerHeight]")
+        if not (0 <= cx < vp[0] and 0 <= cy < vp[1]):
+            raise BrowserError(f"точка {x},{y} вне видимой части страницы")
+        hit = await s.eval(POINT_JS.replace("%X%", str(cx)).replace("%Y%", str(cy)))
+        await s.mouse_path(cx, cy)
+        await s.mouse_click(cx, cy)
+        await asyncio.sleep(0.8)
+        return {"clicked": hit, "url": await s.eval("location.href")}
+
+
 async def click(port: int, ref: str, tab: str | None = None) -> dict:
     async with Session(port, tab) as s:
         oid = await s.resolve(ref)
@@ -533,19 +562,24 @@ FILE_INPUT_FN = r"""function () {
 
 
 async def upload(port: int, paths: list[str], ref: str | None = None, tab: str | None = None,
-                 timeout: float = 8) -> dict:
+                 timeout: float = 8, point: tuple[float, float] | None = None) -> dict:
     """Кладёт файлы (пути на этом компьютере) в поле выбора файла страницы.
 
     ref — поле input[type=file] или кнопка, открывающая диалог выбора файла: тогда диалог
     перехватывается (окно не появляется), кнопка нажимается настоящим кликом, файлы подставляются
     в поле, которое страница открыла. Без ref — единственное поле файла на странице (в т. ч. скрытое).
+    point — точка со скриншота (x, y), где кнопка без подписи открывает выбор файла (аватар-иконка):
+    клик туда с тем же перехватом диалога.
     Страница получает обычные события input/change, как при выборе файла человеком.
     """
     if not paths:
         raise BrowserError("нет файлов для загрузки")
     async with Session(port, tab) as s:
         target = None
-        if ref:
+        oid = None
+        if point is not None:
+            pass  # клик по точке ниже, вместе с перехватом диалога
+        elif ref:
             oid = await s.resolve(ref)
             info = await s.call_on(oid, FILE_INPUT_FN)
             if info is not None:
@@ -571,12 +605,19 @@ async def upload(port: int, paths: list[str], ref: str | None = None, tab: str |
             await s.send("Page.enable")
             await s.send("Page.setInterceptFileChooserDialog", {"enabled": True})
             try:
-                if not await s.click_object(oid):
-                    raise BrowserError(f"элемент {ref} невидим")
+                if point is not None:
+                    cx, cy = await _css_point(s, *point)
+                    await s.mouse_path(cx, cy)
+                    await s.mouse_click(cx, cy)
+                    what = f"точке {point[0]:g},{point[1]:g}"
+                else:
+                    if not await s.click_object(oid):
+                        raise BrowserError(f"элемент {ref} невидим")
+                    what = ref
                 ev = await s.wait_event("Page.fileChooserOpened", timeout)
                 if ev is None:
-                    raise BrowserError(f"клик по {ref} не открыл выбор файла — найди кнопку загрузки "
-                                       "или поле файла (browser_find)")
+                    raise BrowserError(f"клик по {what} не открыл выбор файла — найди кнопку загрузки "
+                                       "или поле файла (browser_find), или укажи точку со скриншота (x, y)")
                 if ev.get("mode") == "selectSingle" and len(paths) > 1:
                     raise BrowserError("поле принимает только один файл")
                 target = {"backendNodeId": ev["backendNodeId"]}
